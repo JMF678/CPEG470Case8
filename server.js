@@ -43,16 +43,36 @@ app.get("/", (_req, res) => {
 
 app.post("/preview", async (req, res) => {
   const url = String(req.body.url || "").trim();
+
   if (!url) {
-    return res.status(400).send(page("Paste a URL.", saved, null));
+    return res.status(400).send(
+      page("Paste a URL.", saved, null)
+    );
   }
+
   try {
-    const response = await fetch(url);
-    const body = await response.text();
-    const card = { url, ...extract(body), status: response.status };
+    const response = await safeFetch(url);
+
+    const card = {
+      url,
+      ...extract(response.body),
+      status: response.status
+    };
+
     res.send(page(null, saved, card));
+
   } catch (err) {
-    res.status(502).send(page("Could not fetch that URL.", saved, null));
+    console.error("Preview request rejected or failed:", err.message);
+
+    const message = err.message.includes("not publicly accessible") ||
+      err.message.includes("Only HTTP") ||
+      err.message.includes("Invalid URL") ||
+      err.message.includes("credentials") ||
+      err.message.includes("Redirects")
+        ? "Please enter a valid public HTTP or HTTPS URL."
+        : "Could not fetch that URL.";
+
+    res.status(400).send(page(message, saved, null));
   }
 });
 
