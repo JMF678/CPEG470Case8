@@ -5,73 +5,6 @@ const app = express();
 app.use(express.urlencoded({ extended: false }));
 app.use(express.static(path.join(__dirname, "public")));
 
-const dns = require("node:dns").promises;
-const net = require("node:net");
-const http = require("node:http");
-const https = require("node:https");
-
-function isPublicIp(ip) {
-  const version = net.isIP(ip);
-
-  if (version === 4) {
-    const parts = ip.split(".").map(Number);
-    const [a, b] = parts;
-
-    return !(
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19))
-    );
-  }
-
-  // Conservatively reject IPv6 for this simple implementation.
-  return false;
-}
-
-async function validateUrl(rawUrl) {
-  let parsed;
-
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("Invalid URL");
-  }
-
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    throw new Error("Only HTTP and HTTPS are allowed");
-  }
-
-  if (parsed.username || parsed.password) {
-    throw new Error("URL credentials are not allowed");
-  }
-
-  const hostname = parsed.hostname;
-
-  let addresses;
-
-  if (net.isIP(hostname)) {
-    addresses = [{ address: hostname }];
-  } else {
-    addresses = await dns.lookup(hostname, { all: true });
-  }
-
-  if (
-    addresses.length === 0 ||
-    addresses.some(({ address }) => !isPublicIp(address))
-  ) {
-    throw new Error("Private or restricted address blocked");
-  }
-
-  return parsed;
-}
-
 const saved = [
   {
     url: "https://example.edu/robotics",
@@ -110,36 +43,16 @@ app.get("/", (_req, res) => {
 
 app.post("/preview", async (req, res) => {
   const url = String(req.body.url || "").trim();
-
   if (!url) {
-    return res.status(400).send(
-      page("Paste a URL.", saved, null)
-    );
+    return res.status(400).send(page("Paste a URL.", saved, null));
   }
-
   try {
-    const response = await safeFetch(url);
-
-    const card = {
-      url,
-      ...extract(response.body),
-      status: response.status
-    };
-
+    const response = await fetch(url);
+    const body = await response.text();
+    const card = { url, ...extract(body), status: response.status };
     res.send(page(null, saved, card));
-
   } catch (err) {
-    console.error("Preview request rejected or failed:", err.message);
-
-    const message = err.message.includes("not publicly accessible") ||
-      err.message.includes("Only HTTP") ||
-      err.message.includes("Invalid URL") ||
-      err.message.includes("credentials") ||
-      err.message.includes("Redirects")
-        ? "Please enter a valid public HTTP or HTTPS URL."
-        : "Could not fetch that URL.";
-
-    res.status(400).send(page(message, saved, null));
+    res.status(502).send(page("Could not fetch that URL.", saved, null));
   }
 });
 
