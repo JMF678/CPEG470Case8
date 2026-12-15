@@ -7,141 +7,69 @@ app.use(express.static(path.join(__dirname, "public")));
 
 const dns = require("node:dns").promises;
 const net = require("node:net");
-const ipaddr = require("ipaddr.js");
-const { Agent } = require("undici");
+const http = require("node:http");
+const https = require("node:https");
 
-const MAX_RESPONSE_SIZE = 1024 * 1024; // 1 MB
-const REQUEST_TIMEOUT = 8000; // 8 seconds
+function isPublicIp(ip) {
+  const version = net.isIP(ip);
 
-function isPublicIp(address) {
-  try {
-    const parsed = ipaddr.parse(address);
-    return parsed.range() === "unicast";
-  } catch {
-    return false;
+  if (version === 4) {
+    const parts = ip.split(".").map(Number);
+    const [a, b] = parts;
+
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19))
+    );
   }
+
+  // Conservatively reject IPv6 for this simple implementation.
+  return false;
 }
 
-async function createSafeTarget(rawUrl) {
-  let target;
+async function validateUrl(rawUrl) {
+  let parsed;
 
   try {
-    target = new URL(rawUrl);
+    parsed = new URL(rawUrl);
   } catch {
     throw new Error("Invalid URL");
   }
 
-  if (!["http:", "https:"].includes(target.protocol)) {
-    throw new Error("Only HTTP and HTTPS URLs are allowed");
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error("Only HTTP and HTTPS are allowed");
   }
 
-  if (target.username || target.password) {
-    throw new Error("URLs containing credentials are not allowed");
+  if (parsed.username || parsed.password) {
+    throw new Error("URL credentials are not allowed");
   }
 
-  const hostname = target.hostname.replace(/^\[|\]$/g, "");
+  const hostname = parsed.hostname;
 
   let addresses;
 
   if (net.isIP(hostname)) {
-    addresses = [{ address: hostname, family: net.isIP(hostname) }];
+    addresses = [{ address: hostname }];
   } else {
-    addresses = await dns.lookup(hostname, {
-      all: true,
-      verbatim: true
-    });
+    addresses = await dns.lookup(hostname, { all: true });
   }
 
-  if (!addresses.length || addresses.some(
-    entry => !isPublicIp(entry.address)
-  )) {
-    throw new Error("Destination is not publicly accessible");
+  if (
+    addresses.length === 0 ||
+    addresses.some(({ address }) => !isPublicIp(address))
+  ) {
+    throw new Error("Private or restricted address blocked");
   }
 
-  return { target, addresses };
-}
-
-async function safeFetch(rawUrl) {
-  const { target, addresses } = await createSafeTarget(rawUrl);
-
-  // Pin the connection to an IP address already validated above.
-  const dispatcher = new Agent({
-    connect: {
-      lookup: (_hostname, options, callback) => {
-        const family = options.family || 0;
-        const candidates = addresses.filter(
-          entry => !family || entry.family === family
-        );
-
-        if (!candidates.length) {
-          return callback(new Error("No safe address available"));
-        }
-
-        const selected = candidates[0];
-
-        if (options.all) {
-          return callback(null, candidates);
-        }
-
-        callback(null, selected.address, selected.family);
-      }
-    }
-  });
-
-  try {
-    const response = await fetch(target.href, {
-      dispatcher,
-      redirect: "manual",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT)
-    });
-
-    // Do not follow redirects to potentially unsafe destinations.
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
-      throw new Error("Redirects are not allowed");
-    }
-
-    const contentLength = Number(
-      response.headers.get("content-length")
-    );
-
-    if (
-      Number.isFinite(contentLength) &&
-      contentLength > MAX_RESPONSE_SIZE
-    ) {
-      await response.body?.cancel();
-      throw new Error("Response is too large");
-    }
-
-    const chunks = [];
-    let totalSize = 0;
-
-    if (response.body) {
-      const reader = response.body.getReader();
-
-      while (true) {
-        const { done, value } = await reader.read();
-
-        if (done) break;
-
-        totalSize += value.byteLength;
-
-        if (totalSize > MAX_RESPONSE_SIZE) {
-          await reader.cancel();
-          throw new Error("Response is too large");
-        }
-
-        chunks.push(Buffer.from(value));
-      }
-    }
-
-    return {
-      status: response.status,
-      body: Buffer.concat(chunks).toString("utf8")
-    };
-  } finally {
-    await dispatcher.close();
-  }
+  return parsed;
 }
 
 const saved = [
