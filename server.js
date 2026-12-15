@@ -46,6 +46,7 @@ app.post("/preview", async (req, res) => {
   if (!url) {
     return res.status(400).send(page("Paste a URL.", saved, null));
   }
+  else if(hostname.startsWith("www.")){
   try {
     const response = await fetch(url);
     const body = await response.text();
@@ -53,7 +54,7 @@ app.post("/preview", async (req, res) => {
     res.send(page(null, saved, card));
   } catch (err) {
     res.status(502).send(page("Could not fetch that URL.", saved, null));
-  }
+  }}
 });
 
 function escapeHtml(value) {
